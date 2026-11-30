@@ -1,64 +1,20 @@
 // Pulse Player - Core Renderer
 (() => {
-  // Safe Storage & Sanitization Helpers
-  function stripBloatedArtwork(val) {
-    if (!val) return val;
-    if (Array.isArray(val)) {
-      return val.map(stripBloatedArtwork);
-    }
-    if (typeof val === 'object') {
-      if (typeof val.artworkUrl === 'string' && val.artworkUrl.startsWith('data:image/') && val.artworkUrl.length > 500) {
-        val.artworkUrl = '';
-      }
-      if (Array.isArray(val.tracks)) {
-        val.tracks = val.tracks.map(stripBloatedArtwork);
-      }
-      if (val.track && typeof val.track === 'object') {
-        stripBloatedArtwork(val.track);
-      }
-    }
-    return val;
-  }
-
-  function safeParseLS(key, fallback) {
-    try {
-      const v = localStorage.getItem(key);
-      if (!v) return fallback;
-      const parsed = JSON.parse(v);
-      return stripBloatedArtwork(parsed);
-    } catch (e) {
-      console.warn(`[LS] Failed parsing ${key}:`, e.message);
-      return fallback;
-    }
-  }
-
-  function esc(str) {
-    if (!str) return '';
-    return String(str)
-      .replace(/&/g, '&amp;')
-      .replace(/</g, '&lt;')
-      .replace(/>/g, '&gt;')
-      .replace(/"/g, '&quot;')
-      .replace(/'/g, '&#039;');
-  }
-  const escapeHtml = esc;
-
-  function formatPlural(count, one, few, many) {
-    const n = Math.abs(count) % 100;
-    const n1 = n % 10;
-    if (n > 10 && n < 20) return `${count} ${many}`;
-    if (n1 > 1 && n1 < 5) return `${count} ${few}`;
-    if (n1 === 1) return `${count} ${one}`;
-    return `${count} ${many}`;
-  }
-
-  // 4. Санитизация URL для защиты от javascript: и сторонних протоколов
-  function safeUrl(url) {
-    if (!url) return '';
-    const clean = String(url).trim();
-    if (/^(https?:\/\/|data:image\/|pulse-audio:\/\/|file:\/\/)/i.test(clean)) return clean;
-    return '';
-  }
+  const {
+    safeParseLS,
+    esc,
+    escapeHtml,
+    formatPlural,
+    safeUrl,
+    safeCssUrl,
+    formatTime,
+    formatMs,
+    formatNumber,
+    normalizeTrackKey,
+    fisherYatesShuffle,
+    extractTrackKeywords,
+    canonicalArtist
+  } = window.PulseHelpers;
 
   // Clean initial state wipe for distribution
   if (localStorage.getItem('pulse_clean_v1') !== 'true') {
@@ -127,12 +83,6 @@
   // Downloaded Tracks Cache & Local-first Engine
   let downloadedKeys = new Set();
 
-  function normalizeTrackKey(artist, title) {
-    const safeArtist = (artist || '').replace(/[\\/:*?"<>|]/g, '_').substring(0, 100);
-    const safeTitle = (title || '').replace(/[\\/:*?"<>|]/g, '_').substring(0, 100);
-    return `${safeArtist} - ${safeTitle}`.toLowerCase().replace(/[^\p{L}\p{N}]/gu, '');
-  }
-
   function isTrackDownloaded(track) {
     if (!track) return false;
     if (track.source === 'local') return true;
@@ -189,15 +139,6 @@
   let shuffleDeck = [];
   let shuffleHistory = [];
   let shuffleHistoryIndex = -1;
-
-  function fisherYatesShuffle(array) {
-    const arr = [...array];
-    for (let i = arr.length - 1; i > 0; i--) {
-      const j = Math.floor(Math.random() * (i + 1));
-      [arr[i], arr[j]] = [arr[j], arr[i]];
-    }
-    return arr;
-  }
 
   function initShuffleDeck(startingIndex = -1) {
     if (!queue.length) {
@@ -368,38 +309,12 @@
   const iconVolHigh = document.getElementById('iconVolHigh');
   const iconVolMuted = document.getElementById('iconVolMuted');
   const btnVisualizer = document.getElementById('btnVisualizer');
-  const btnRemixLab = document.getElementById('btnRemixLab');
-  const remixActiveBadge = document.getElementById('remixActiveBadge');
-  const remixLabModal = document.getElementById('remixLabModal');
-  const btnCloseRemixLab = document.getElementById('btnCloseRemixLab');
-  const btnResetRemixLab = document.getElementById('btnResetRemixLab');
-  const sliderRemixSpeed = document.getElementById('sliderRemixSpeed');
-  const fillRemixSpeed = document.getElementById('fillRemixSpeed');
-  const valRemixSpeed = document.getElementById('valRemixSpeed');
-  const btnPitchVinyl = document.getElementById('btnPitchVinyl');
-  const btnPitchLock = document.getElementById('btnPitchLock');
-  const sliderRemixReverb = document.getElementById('sliderRemixReverb');
-  const fillRemixReverb = document.getElementById('fillRemixReverb');
-  const valRemixReverb = document.getElementById('valRemixReverb');
-  const sliderRemixDecay = document.getElementById('sliderRemixDecay');
-  const fillRemixDecay = document.getElementById('fillRemixDecay');
-  const valRemixDecay = document.getElementById('valRemixDecay');
-  const sliderRemixBass = document.getElementById('sliderRemixBass');
-  const fillRemixBass = document.getElementById('fillRemixBass');
-  const valRemixBass = document.getElementById('valRemixBass');
-  const sliderRemixTreble = document.getElementById('sliderRemixTreble');
-  const fillRemixTreble = document.getElementById('fillRemixTreble');
-  const valRemixTreble = document.getElementById('valRemixTreble');
   const btnDiscord = document.getElementById('btnDiscord');
-  const btnToggleLyricsFormat = document.getElementById('btnToggleLyricsFormat');
-  const lyricsFormatLabel = document.getElementById('lyricsFormatLabel');
 
   let trackLastFmPlaybackStart = 0;
   let trackLastFmScrobbled = false;
   let trackActualListenSeconds = 0;
   let lastAudioTimeTick = 0;
-  let currentTrackRawLrc = null;
-  let currentLyricsFormat = 'lrc';
   const btnLyrics = document.getElementById('btnLyrics');
   const focusContainer = document.getElementById('focusContainer');
   const focusAmbientBackdrop = document.getElementById('focusAmbientBackdrop');
@@ -414,25 +329,7 @@
   const focusTagSource = document.getElementById('focusTagSource');
   const focusTagRate = document.getElementById('focusTagRate');
   const focusTagDuration = document.getElementById('focusTagDuration');
-  const lyricsOverlay = document.getElementById('lyricsOverlay');
   const lyricsBackdrop = document.getElementById('lyricsBackdrop');
-  const lyricsTrackTitle = document.getElementById('lyricsTrackTitle') || document.getElementById('focusTrackTitle');
-  const lyricsTrackArtist = document.getElementById('lyricsTrackArtist') || document.getElementById('focusTrackArtist');
-  const lyricsSourceBadge = document.getElementById('lyricsSourceBadge');
-  const btnCloseLyrics = document.getElementById('btnCloseLyrics');
-  const lyricsManualInput = document.getElementById('lyricsManualInput');
-  const btnSearchLyricsManual = document.getElementById('btnSearchLyricsManual');
-  const btnSaveLyricsQuery = document.getElementById('btnSaveLyricsQuery');
-  const btnSaveLyricsQueryText = document.getElementById('btnSaveLyricsQueryText');
-  const lyricsScrollContainer = document.getElementById('lyricsScrollContainer');
-  const lyricsLoader = document.getElementById('lyricsLoader');
-  const lyricsEmpty = document.getElementById('lyricsEmpty');
-  const lyricsContent = document.getElementById('lyricsContent');
-  const manualLyricsModal = document.getElementById('manualLyricsModal');
-  const manualLyricsTextarea = document.getElementById('manualLyricsTextarea');
-  const btnCloseManualLyrics = document.getElementById('btnCloseManualLyrics');
-  const btnCancelManualLyrics = document.getElementById('btnCancelManualLyrics');
-  const btnSaveManualLyrics = document.getElementById('btnSaveManualLyrics');
   const btnDownloadCurrent = document.getElementById('btnDownloadCurrent');
   const btnOpenDownloads = document.getElementById('btnOpenDownloads');
   const favCountEl = document.getElementById('favCount');
@@ -456,7 +353,30 @@
   }
   const toast = document.getElementById('toast');
   const canvas = document.getElementById('visualizerCanvas');
-  const canvasCtx = canvas.getContext('2d');
+
+  function showToast(msg) {
+    toast.textContent = msg;
+    toast.classList.add('show');
+    setTimeout(() => toast.classList.remove('show'), 3500);
+  }
+
+  const dsp = window.PulseDSP.createDspController({
+    audio,
+    canvas,
+    getIsPlaying: () => isPlaying,
+    getIsVisualizerActive: () => isVisualizerActive,
+    showToast
+  });
+
+  const lyricsCtrl = window.PulseLyrics.createLyricsController({
+    audio,
+    getCurrentTrack: () => currentTrack,
+    switchView: (v) => switchView(v),
+    navigateBack: () => navigateBack(),
+    getCurrentNavView: () => navHistory[navHistoryIndex],
+    showToast,
+    safeCssUrl
+  });
 
   // Wave Engine State & DOM
   const btnNavWave = document.getElementById('btnNavWave');
@@ -471,509 +391,6 @@
   // Discord RPC State
   let isDiscordRpcEnabled = localStorage.getItem('pulse_discord_rpc') !== 'false';
   let lastDiscordSyncTime = 0;
-
-  // Lyrics State & Persistent Track Search Query Binding
-  let isLyricsOpen = false;
-  let parsedLyrics = [];
-  let isSyncedLyrics = false;
-  let currentLyricsTrackId = null;
-  let currentActiveLyricIndex = -1;
-  let savedLyricsQueries = safeParseLS('pulse_lyrics_queries', {});
-  let lyricsScrollAnimId = null;
-
-  function smoothScrollLyricsTo(container, targetY, duration = 380) {
-    if (lyricsScrollAnimId) {
-      cancelAnimationFrame(lyricsScrollAnimId);
-      lyricsScrollAnimId = null;
-    }
-    const startY = container.scrollTop;
-    const diff = targetY - startY;
-    if (Math.abs(diff) < 1) return;
-
-    const startTime = performance.now();
-    function easeOutCubic(t) {
-      return 1 - Math.pow(1 - t, 3);
-    }
-
-    function step(now) {
-      const elapsed = now - startTime;
-      const progress = Math.min(elapsed / duration, 1);
-      const eased = easeOutCubic(progress);
-      container.scrollTop = startY + diff * eased;
-      if (progress < 1) {
-        lyricsScrollAnimId = requestAnimationFrame(step);
-      } else {
-        lyricsScrollAnimId = null;
-      }
-    }
-    lyricsScrollAnimId = requestAnimationFrame(step);
-  }
-
-  function getSavedLyricsQuery(track) {
-    if (!track) return null;
-    const idKey = String(track.id);
-    const normKey = `${(track.artist || '').toLowerCase().trim()}:::${(track.title || '').toLowerCase().trim()}`;
-    return savedLyricsQueries[idKey] || savedLyricsQueries[normKey] || null;
-  }
-
-  function setSavedLyricsQuery(track, query) {
-    if (!track) return;
-    const idKey = String(track.id);
-    const normKey = `${(track.artist || '').toLowerCase().trim()}:::${(track.title || '').toLowerCase().trim()}`;
-    if (query) {
-      savedLyricsQueries[idKey] = query;
-      savedLyricsQueries[normKey] = query;
-    } else {
-      delete savedLyricsQueries[idKey];
-      delete savedLyricsQueries[normKey];
-    }
-    localStorage.setItem('pulse_lyrics_queries', JSON.stringify(savedLyricsQueries));
-  }
-
-  // Custom User-Supplied Lyrics Store
-  let isLyricsNotFound = false;
-  let customLyricsStore = safeParseLS('pulse_custom_lyrics', {});
-
-  function getCustomLyrics(track) {
-    if (!track) return null;
-    const idKey = String(track.id);
-    const normKey = `${(track.artist || '').toLowerCase().trim()}:::${(track.title || '').toLowerCase().trim()}`;
-    return customLyricsStore[idKey] || customLyricsStore[normKey] || null;
-  }
-
-  function setCustomLyrics(track, text) {
-    if (!track) return;
-    const idKey = String(track.id);
-    const normKey = `${(track.artist || '').toLowerCase().trim()}:::${(track.title || '').toLowerCase().trim()}`;
-    if (text && text.trim()) {
-      customLyricsStore[idKey] = text.trim();
-      customLyricsStore[normKey] = text.trim();
-    } else {
-      delete customLyricsStore[idKey];
-      delete customLyricsStore[normKey];
-    }
-    localStorage.setItem('pulse_custom_lyrics', JSON.stringify(customLyricsStore));
-  }
-
-  function openManualLyricsModal() {
-    if (!manualLyricsModal || !currentTrack) return;
-    const existing = getCustomLyrics(currentTrack);
-    if (manualLyricsTextarea) {
-      manualLyricsTextarea.value = existing || '';
-    }
-    manualLyricsModal.style.display = 'flex';
-    setTimeout(() => {
-      if (manualLyricsTextarea) manualLyricsTextarea.focus();
-    }, 50);
-  }
-
-  function closeManualLyricsModal() {
-    if (manualLyricsModal) {
-      manualLyricsModal.style.display = 'none';
-    }
-  }
-
-  function saveManualLyricsFromModal() {
-    if (!currentTrack || !manualLyricsTextarea) return;
-    const text = manualLyricsTextarea.value.trim();
-    if (!text) {
-      showToast('Введи текст песни');
-      return;
-    }
-    setCustomLyrics(currentTrack, text);
-    closeManualLyricsModal();
-    showToast('Текст сохранён за треком');
-    loadLyrics();
-  }
-
-  if (btnCloseManualLyrics) btnCloseManualLyrics.addEventListener('click', closeManualLyricsModal);
-  if (btnCancelManualLyrics) btnCancelManualLyrics.addEventListener('click', closeManualLyricsModal);
-  if (btnSaveManualLyrics) btnSaveManualLyrics.addEventListener('click', saveManualLyricsFromModal);
-  if (manualLyricsTextarea) {
-    manualLyricsTextarea.addEventListener('keydown', (e) => {
-      if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) {
-        e.preventDefault();
-        saveManualLyricsFromModal();
-      }
-    });
-  }
-
-  function stripLrcBrackets(text) {
-    if (!text) return '';
-    const rawLines = text
-      .split(/\r?\n/)
-      .filter(line => !/^\s*\[[a-z]{1,10}:.*?\]\s*$/i.test(line))
-      .map(line => line
-        .replace(/\[\d{1,2}:\d{2}(?:\.\d+)?\]/g, '')
-        .replace(/\[[a-z]{1,10}:.*?\]/gi, '')
-        .trim()
-      );
-
-    const result = [];
-    let prevEmpty = true;
-    for (const line of rawLines) {
-      if (!line) {
-        if (!prevEmpty) {
-          result.push('');
-          prevEmpty = true;
-        }
-      } else {
-        result.push(line);
-        prevEmpty = false;
-      }
-    }
-    return result.join('\n');
-  }
-
-  function parseLRC(text) {
-    if (!text) return [];
-    const lines = text.split(/\r?\n/);
-    const result = [];
-    const timeRegex = /\[(\d{1,2}):(\d{2}(?:\.\d+)?)\](.*)/;
-
-    for (const line of lines) {
-      const match = line.match(timeRegex);
-      if (match) {
-        const min = parseFloat(match[1]);
-        const sec = parseFloat(match[2]);
-        const time = min * 60 + sec;
-        const lineText = match[3].trim();
-        if (lineText) {
-          result.push({ time, text: lineText });
-        }
-      }
-    }
-    return result.sort((a, b) => a.time - b.time);
-  }
-
-  async function loadLyrics(forceQuery = null) {
-    if (!currentTrack) {
-      currentTrackRawLrc = null;
-      if (btnToggleLyricsFormat) btnToggleLyricsFormat.style.display = 'none';
-      if (lyricsTrackTitle) lyricsTrackTitle.textContent = 'Нет воспроизведения';
-      if (lyricsTrackArtist) lyricsTrackArtist.textContent = '—';
-      if (focusTrackTitle) focusTrackTitle.textContent = 'Нет воспроизведения';
-      if (focusTrackArtist) focusTrackArtist.textContent = '—';
-      if (lyricsManualInput) lyricsManualInput.value = '';
-      lyricsContent.innerHTML = '';
-      lyricsLoader.style.display = 'none';
-      lyricsEmpty.style.display = 'flex';
-      return;
-    }
-
-    if (lyricsTrackTitle) lyricsTrackTitle.textContent = currentTrack.title;
-    if (lyricsTrackArtist) lyricsTrackArtist.textContent = currentTrack.artist;
-    if (focusTrackTitle) focusTrackTitle.textContent = currentTrack.title;
-    if (focusTrackArtist) focusTrackArtist.textContent = currentTrack.artist;
-
-    if (lyricsBackdrop) {
-      if (currentTrack.artworkUrl) {
-        lyricsBackdrop.style.backgroundImage = `url("${currentTrack.artworkUrl}")`;
-      } else {
-        lyricsBackdrop.style.backgroundImage = 'none';
-      }
-    }
-
-    const savedQuery = getSavedLyricsQuery(currentTrack);
-    const effectiveQuery = forceQuery !== null ? forceQuery : (savedQuery || null);
-
-    if (lyricsManualInput) {
-      if (savedQuery) {
-        lyricsManualInput.value = savedQuery;
-      } else if (forceQuery !== null) {
-        lyricsManualInput.value = forceQuery;
-      } else {
-        const art = (currentTrack.artist || '').trim();
-        const tit = (currentTrack.title || '').trim();
-        lyricsManualInput.value = (art && !tit.toLowerCase().includes(art.toLowerCase())) ? `${art} ${tit}` : tit;
-      }
-    }
-
-    if (btnSaveLyricsQuery) {
-      if (savedQuery) {
-        btnSaveLyricsQuery.classList.add('active');
-        if (btnSaveLyricsQueryText) btnSaveLyricsQueryText.textContent = 'Запомнено';
-        btnSaveLyricsQuery.title = `Название сохранено за треком (${savedQuery}). Клик — сбросить`;
-      } else {
-        btnSaveLyricsQuery.classList.remove('active');
-        if (btnSaveLyricsQueryText) btnSaveLyricsQueryText.textContent = 'Запомнить';
-        btnSaveLyricsQuery.title = 'Запомнить это название для текущей песни';
-      }
-    }
-
-    if (!forceQuery && currentLyricsTrackId === currentTrack.id && parsedLyrics.length > 0) {
-      return;
-    }
-
-    currentLyricsTrackId = currentTrack.id;
-    lyricsContent.innerHTML = '';
-    lyricsEmpty.style.display = 'none';
-    lyricsLoader.style.display = 'flex';
-    parsedLyrics = [];
-    isSyncedLyrics = false;
-    currentActiveLyricIndex = -1;
-    if (lyricsScrollAnimId) {
-      cancelAnimationFrame(lyricsScrollAnimId);
-      lyricsScrollAnimId = null;
-    }
-
-    const customText = getCustomLyrics(currentTrack);
-    if (!forceQuery && customText) {
-      lyricsLoader.style.display = 'none';
-      isLyricsNotFound = false;
-      const isLrc = /\[\d{1,2}:\d{2}/.test(customText);
-      if (isLrc) {
-        currentTrackRawLrc = customText;
-        currentLyricsFormat = 'lrc';
-        if (btnToggleLyricsFormat) {
-          btnToggleLyricsFormat.style.display = 'inline-flex';
-          btnToggleLyricsFormat.classList.remove('plain-mode');
-          if (lyricsFormatLabel) lyricsFormatLabel.textContent = 'Караоке (LRC)';
-        }
-        parsedLyrics = parseLRC(customText);
-        renderSyncedLyrics(parsedLyrics);
-      } else {
-        currentTrackRawLrc = null;
-        if (btnToggleLyricsFormat) btnToggleLyricsFormat.style.display = 'none';
-        parsedLyrics = [];
-        renderPlainLyrics(customText);
-      }
-      if (lyricsSourceBadge) {
-        lyricsSourceBadge.textContent = isLrc ? 'ПОЛЬЗОВАТЕЛЬСКИЙ (LRC)' : 'ПОЛЬЗОВАТЕЛЬСКИЙ (ТЕКСТ)';
-        lyricsSourceBadge.style.display = 'inline-block';
-      }
-      return;
-    }
-
-    try {
-      let data = null;
-      if (effectiveQuery) {
-        data = await window.api.searchLyricsQuery(effectiveQuery);
-      } else {
-        data = await window.api.getLyrics(currentTrack);
-      }
-
-      lyricsLoader.style.display = 'none';
-
-      if (!data || (!data.syncedLyrics && !data.plainLyrics && !data.instrumental)) {
-        currentTrackRawLrc = null;
-        if (btnToggleLyricsFormat) btnToggleLyricsFormat.style.display = 'none';
-        isLyricsNotFound = true;
-        lyricsEmpty.style.display = 'flex';
-        lyricsEmpty.innerHTML = `
-          <div class="empty-icon">📝</div>
-          <h3>Текст не найден</h3>
-          <p>Для этого трека пока нет текста в базе. Попробуй уточнить название в поиске выше или добавь текст вручную.</p>
-          <button class="btn-manual-lyrics-add" id="btnOpenManualLyrics">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 20h9"></path><path d="M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z"></path></svg>
-            <span>Добавить текст вручную (Ctrl+Shift+L)</span>
-          </button>
-        `;
-        const btnOpen = document.getElementById('btnOpenManualLyrics');
-        if (btnOpen) btnOpen.addEventListener('click', openManualLyricsModal);
-        if (lyricsSourceBadge) lyricsSourceBadge.style.display = 'none';
-        return;
-      }
-
-      isLyricsNotFound = false;
-
-      if (data.instrumental) {
-        currentTrackRawLrc = null;
-        if (btnToggleLyricsFormat) btnToggleLyricsFormat.style.display = 'none';
-        lyricsEmpty.style.display = 'flex';
-        lyricsEmpty.innerHTML = `
-          <div class="empty-icon">🎹</div>
-          <h3>Инструментальный трек</h3>
-          <p>В этом треке нет вокала / текста (Instrumental).</p>
-        `;
-        if (lyricsSourceBadge) {
-          lyricsSourceBadge.textContent = 'INSTRUMENTAL';
-          lyricsSourceBadge.style.display = 'inline-block';
-        }
-        return;
-      }
-
-      if (data.source && lyricsSourceBadge) {
-        lyricsSourceBadge.textContent = data.source;
-        lyricsSourceBadge.style.display = 'inline-block';
-      } else if (lyricsSourceBadge) {
-        lyricsSourceBadge.style.display = 'none';
-      }
-
-      if (data.syncedLyrics) {
-        currentTrackRawLrc = data.syncedLyrics;
-        currentLyricsFormat = 'lrc';
-        if (btnToggleLyricsFormat) {
-          btnToggleLyricsFormat.style.display = 'inline-flex';
-          btnToggleLyricsFormat.classList.remove('plain-mode');
-          if (lyricsFormatLabel) lyricsFormatLabel.textContent = 'Караоке (LRC)';
-        }
-        parsedLyrics = parseLRC(data.syncedLyrics);
-        if (!parsedLyrics.length) {
-          currentTrackRawLrc = null;
-          if (btnToggleLyricsFormat) btnToggleLyricsFormat.style.display = 'none';
-          if (data.plainLyrics) {
-            renderPlainLyrics(data.plainLyrics);
-          } else {
-            isLyricsNotFound = true;
-            lyricsEmpty.style.display = 'flex';
-          }
-          return;
-        }
-        renderSyncedLyrics(parsedLyrics);
-      } else if (data.plainLyrics) {
-        currentTrackRawLrc = null;
-        if (btnToggleLyricsFormat) btnToggleLyricsFormat.style.display = 'none';
-        renderPlainLyrics(data.plainLyrics);
-      } else {
-        currentTrackRawLrc = null;
-        if (btnToggleLyricsFormat) btnToggleLyricsFormat.style.display = 'none';
-        isLyricsNotFound = true;
-        lyricsEmpty.style.display = 'flex';
-      }
-    } catch (err) {
-      currentTrackRawLrc = null;
-      if (btnToggleLyricsFormat) btnToggleLyricsFormat.style.display = 'none';
-      lyricsLoader.style.display = 'none';
-      isLyricsNotFound = true;
-      lyricsEmpty.style.display = 'flex';
-      console.error('Failed to load lyrics:', err);
-    }
-  }
-
-  function renderSyncedLyrics(lyricsList) {
-    isSyncedLyrics = true;
-    lyricsContent.innerHTML = '';
-    lyricsList.forEach((item, idx) => {
-      const lineEl = document.createElement('div');
-      lineEl.className = 'lyric-line';
-      lineEl.dataset.idx = idx;
-      lineEl.textContent = item.text;
-
-      lineEl.addEventListener('click', () => {
-        audio.currentTime = item.time;
-        if (audio.paused) audio.play();
-      });
-
-      lyricsContent.appendChild(lineEl);
-    });
-  }
-
-  function renderPlainLyrics(text) {
-    isSyncedLyrics = false;
-    lyricsContent.innerHTML = '';
-    const cleanText = stripLrcBrackets(text);
-    const plainBox = document.createElement('div');
-    plainBox.className = 'plain-lyrics-container';
-    
-    const lines = cleanText.split(/\r?\n/);
-    lines.forEach(l => {
-      const p = document.createElement('div');
-      p.className = l.trim() ? 'plain-lyric-row' : 'plain-lyric-gap';
-      p.textContent = l.trim() || '';
-      plainBox.appendChild(p);
-    });
-    lyricsContent.appendChild(plainBox);
-  }
-
-  if (btnToggleLyricsFormat) {
-    btnToggleLyricsFormat.addEventListener('click', () => {
-      if (!currentTrackRawLrc) return;
-      if (currentLyricsFormat === 'lrc') {
-        currentLyricsFormat = 'plain';
-        btnToggleLyricsFormat.classList.add('plain-mode');
-        if (lyricsFormatLabel) lyricsFormatLabel.textContent = 'Обычный текст';
-        renderPlainLyrics(currentTrackRawLrc);
-      } else {
-        currentLyricsFormat = 'lrc';
-        btnToggleLyricsFormat.classList.remove('plain-mode');
-        if (lyricsFormatLabel) lyricsFormatLabel.textContent = 'Караоке (LRC)';
-        parsedLyrics = parseLRC(currentTrackRawLrc);
-        renderSyncedLyrics(parsedLyrics);
-        currentActiveLyricIndex = -1;
-      }
-    });
-  }
-
-  if (btnSaveLyricsQuery) {
-    btnSaveLyricsQuery.addEventListener('click', () => {
-      if (!currentTrack) return;
-      const currentSaved = getSavedLyricsQuery(currentTrack);
-      const inputVal = lyricsManualInput.value.trim();
-
-      if (currentSaved) {
-        setSavedLyricsQuery(currentTrack, null);
-        btnSaveLyricsQuery.classList.remove('active');
-        if (btnSaveLyricsQueryText) btnSaveLyricsQueryText.textContent = 'Запомнить';
-        btnSaveLyricsQuery.title = 'Запомнить это название для текущей песни';
-        lyricsManualInput.value = `${currentTrack.artist || ''} ${currentTrack.title || ''}`.trim();
-        showToast('Поисковое название сброшено к оригинальному');
-        loadLyrics();
-      } else {
-        if (!inputVal) {
-          showToast('Введи название трека');
-          return;
-        }
-        setSavedLyricsQuery(currentTrack, inputVal);
-        btnSaveLyricsQuery.classList.add('active');
-        if (btnSaveLyricsQueryText) btnSaveLyricsQueryText.textContent = 'Запомнено';
-        btnSaveLyricsQuery.title = `Название сохранено за треком (${inputVal}). Клик — сбросить`;
-        showToast(`Название "${inputVal}" закреплено за треком`);
-        loadLyrics(inputVal);
-      }
-    });
-  }
-
-  if (lyricsManualInput) {
-    lyricsManualInput.addEventListener('keydown', (e) => {
-      if (e.key === 'Enter') {
-        const q = lyricsManualInput.value.trim() || `${currentTrack?.artist || ''} ${currentTrack?.title || ''}`.trim();
-        if (q && currentTrack) {
-          setSavedLyricsQuery(currentTrack, q);
-          if (btnSaveLyricsQuery) {
-            btnSaveLyricsQuery.classList.add('active');
-            if (btnSaveLyricsQueryText) btnSaveLyricsQueryText.textContent = 'Запомнено';
-            btnSaveLyricsQuery.title = `Название сохранено за треком (${q}). Клик — сбросить`;
-          }
-          showToast(`Ищем и запоминаем: "${q}"`);
-          loadLyrics(q);
-        }
-      }
-    });
-  }
-
-  if (btnSearchLyricsManual) {
-    btnSearchLyricsManual.addEventListener('click', () => {
-      const q = lyricsManualInput.value.trim() || `${currentTrack?.artist || ''} ${currentTrack?.title || ''}`.trim();
-      if (q && currentTrack) {
-        setSavedLyricsQuery(currentTrack, q);
-        if (btnSaveLyricsQuery) {
-          btnSaveLyricsQuery.classList.add('active');
-          if (btnSaveLyricsQueryText) btnSaveLyricsQueryText.textContent = 'Запомнено';
-          btnSaveLyricsQuery.title = `Название сохранено за треком (${q}). Клик — сбросить`;
-        }
-        showToast(`Ищем и запоминаем: "${q}"`);
-        loadLyrics(q);
-      }
-    });
-  }
-
-  if (lyricsScrollContainer) {
-    lyricsScrollContainer.addEventListener('wheel', () => {
-      if (lyricsScrollAnimId) {
-        cancelAnimationFrame(lyricsScrollAnimId);
-        lyricsScrollAnimId = null;
-      }
-    }, { passive: true });
-  }
-
-  function toggleLyrics() {
-    if (navHistory[navHistoryIndex] === 'lyrics') {
-      navigateBack();
-    } else {
-      switchView('lyrics');
-    }
-  }
 
   // Focus View Mode Switcher: Cover / Split (50/50) / Lyrics
   let focusMode = localStorage.getItem('pulse_focus_mode') || 'split';
@@ -994,13 +411,6 @@
     });
   });
 
-  if (btnLyrics) btnLyrics.addEventListener('click', toggleLyrics);
-  if (btnCloseFocusView) {
-    btnCloseFocusView.addEventListener('click', navigateBack);
-  }
-  if (btnCloseLyrics) {
-    btnCloseLyrics.addEventListener('click', navigateBack);
-  }
   if (focusLikeBtn) {
     focusLikeBtn.addEventListener('click', () => {
       if (currentTrack) toggleFavorite(currentTrack);
@@ -1018,412 +428,6 @@
         performSearch(currentTrack.artist);
       }
     });
-  }
-
-  // Web Audio Context & Studio DSP Chain (Audio Lab: Slowed, Speed Up & Reverb)
-  let audioCtx = null;
-  let analyser = null;
-  let dataArray = null;
-  let sourceNode = null;
-  let bassFilterNode = null;
-  let trebleFilterNode = null;
-  let dryGainNode = null;
-  let wetGainNode = null;
-  let convolverNode = null;
-  let reverbDampFilter = null;
-  let compressorNode = null;
-  let mixBusNode = null;
-
-  const REMIX_PRESETS = {
-    normal: {
-      speed: 1.0,
-      vinylPitch: true,
-      reverbWet: 0.0,
-      reverbDecay: 2.6,
-      bassBoost: 0.0,
-      treble: 0.0,
-      preset: 'normal'
-    },
-    slowed: {
-      speed: 0.88,
-      vinylPitch: true,
-      reverbWet: 0.0,
-      reverbDecay: 3.2,
-      bassBoost: 4.5,
-      treble: -1.0,
-      preset: 'slowed'
-    },
-    nightcore: {
-      speed: 1.25,
-      vinylPitch: true,
-      reverbWet: 0.0,
-      reverbDecay: 2.0,
-      bassBoost: 2.0,
-      treble: 2.5,
-      preset: 'nightcore'
-    },
-    chopped: {
-      speed: 0.76,
-      vinylPitch: true,
-      reverbWet: 0.22,
-      reverbDecay: 2.2,
-      bassBoost: 6.5,
-      treble: -2.0,
-      preset: 'chopped'
-    },
-    space: {
-      speed: 0.88,
-      vinylPitch: true,
-      reverbWet: 0.60,
-      reverbDecay: 4.5,
-      bassBoost: 3.0,
-      treble: 1.0,
-      preset: 'space'
-    },
-    clean: {
-      speed: 1.15,
-      vinylPitch: false,
-      reverbWet: 0.0,
-      reverbDecay: 2.0,
-      bassBoost: 0.0,
-      treble: 0.0,
-      preset: 'clean'
-    }
-  };
-
-  let dspConfig = {
-    speed: 1.0,
-    vinylPitch: true,
-    reverbWet: 0.0,
-    reverbDecay: 2.6,
-    bassBoost: 0.0,
-    treble: 0.0,
-    preset: 'normal'
-  };
-
-  try {
-    const savedDsp = localStorage.getItem('pulse_dsp_config');
-    if (savedDsp) {
-      const parsed = JSON.parse(savedDsp);
-      if (parsed && typeof parsed === 'object') {
-        Object.assign(dspConfig, parsed);
-      }
-    }
-  } catch (e) {}
-
-  function saveDspConfig() {
-    try {
-      localStorage.setItem('pulse_dsp_config', JSON.stringify(dspConfig));
-    } catch (e) {}
-  }
-
-  // Generates algorithmic stereo impulse response for rich spacious reverb
-  function buildImpulseResponse(durationSec, decayFactor, sampleRate) {
-    const length = Math.max(1024, Math.floor(sampleRate * durationSec));
-    const impulse = audioCtx.createBuffer(2, length, sampleRate);
-    const left = impulse.getChannelData(0);
-    const right = impulse.getChannelData(1);
-
-    for (let i = 0; i < length; i++) {
-      const t = i / length;
-      const env = Math.pow(1 - t, decayFactor);
-      const earlyBoost = (i < sampleRate * 0.03) ? 1.5 : 1.0;
-      left[i] = (Math.random() * 2 - 1) * env * earlyBoost;
-      right[i] = (Math.random() * 2 - 1) * env * earlyBoost;
-    }
-    return impulse;
-  }
-
-  function updateReverbImpulse(decaySec = 2.6) {
-    if (!audioCtx || !convolverNode) return;
-    try {
-      convolverNode.buffer = buildImpulseResponse(decaySec, 2.6, audioCtx.sampleRate);
-    } catch (e) {
-      console.warn('[AUDIO LAB] Reverb impulse generation error:', e);
-    }
-  }
-
-  function initWebAudio() {
-    if (audioCtx) return;
-    try {
-      audioCtx = new (window.AudioContext || window.webkitAudioContext)();
-      analyser = audioCtx.createAnalyser();
-      analyser.fftSize = 256;
-      analyser.smoothingTimeConstant = 0.82;
-      analyser.minDecibels = -85;
-      analyser.maxDecibels = -10;
-      dataArray = new Uint8Array(analyser.frequencyBinCount);
-
-      sourceNode = audioCtx.createMediaElementSource(audio);
-
-      // Low-shelf filter for rich resonant bass (808s / kicks)
-      bassFilterNode = audioCtx.createBiquadFilter();
-      bassFilterNode.type = 'lowshelf';
-      bassFilterNode.frequency.value = 110;
-      bassFilterNode.gain.value = dspConfig.bassBoost;
-
-      // High-shelf filter for airy brilliance or vintage tape warmth
-      trebleFilterNode = audioCtx.createBiquadFilter();
-      trebleFilterNode.type = 'highshelf';
-      trebleFilterNode.frequency.value = 7500;
-      trebleFilterNode.gain.value = dspConfig.treble;
-
-      // Dry branch
-      dryGainNode = audioCtx.createGain();
-      dryGainNode.gain.value = 1.0;
-
-      // Reverb branch: Lowpass filter (analog warmth, no harsh high sibilance) -> Convolver -> Wet Gain
-      reverbDampFilter = audioCtx.createBiquadFilter();
-      reverbDampFilter.type = 'lowpass';
-      reverbDampFilter.frequency.value = 4500;
-
-      convolverNode = audioCtx.createConvolver();
-      updateReverbImpulse(dspConfig.reverbDecay);
-
-      wetGainNode = audioCtx.createGain();
-      wetGainNode.gain.value = 0.0;
-
-      // Mix Bus
-      mixBusNode = audioCtx.createGain();
-
-      // Studio-grade Dynamics Compressor (Zero-clipping peak limiter for crystal clean output)
-      compressorNode = audioCtx.createDynamicsCompressor();
-      compressorNode.threshold.value = -1.5;
-      compressorNode.knee.value = 6;
-      compressorNode.ratio.value = 12;
-      compressorNode.attack.value = 0.003;
-      compressorNode.release.value = 0.15;
-
-      // Connect DSP chain:
-      // source -> bassFilter -> trebleFilter
-      sourceNode.connect(bassFilterNode);
-      bassFilterNode.connect(trebleFilterNode);
-
-      // Dry path
-      trebleFilterNode.connect(dryGainNode);
-      dryGainNode.connect(mixBusNode);
-
-      // Wet Reverb path
-      trebleFilterNode.connect(reverbDampFilter);
-      reverbDampFilter.connect(convolverNode);
-      convolverNode.connect(wetGainNode);
-      wetGainNode.connect(mixBusNode);
-
-      // Output path: mix -> limiter -> analyser -> speakers
-      mixBusNode.connect(compressorNode);
-      compressorNode.connect(analyser);
-      analyser.connect(audioCtx.destination);
-
-      applyDspConfig();
-      renderVisualizer();
-    } catch (e) {
-      console.warn('Web Audio init skipped:', e);
-    }
-  }
-
-  function applyDspConfig() {
-    initWebAudio();
-
-    if (audioCtx && audioCtx.state === 'suspended') {
-      audioCtx.resume().catch(() => {});
-    }
-
-    const minSpd = parseFloat(sliderRemixSpeed?.min) || 0.5;
-    const maxSpd = parseFloat(sliderRemixSpeed?.max) || 1.75;
-    const spd = Math.max(minSpd, Math.min(maxSpd, Number(dspConfig.speed) || 1.0));
-    if (audio) {
-      audio.playbackRate = spd;
-      const preserves = !dspConfig.vinylPitch;
-      audio.preservesPitch = preserves;
-      if ('webkitPreservesPitch' in audio) audio.webkitPreservesPitch = preserves;
-      if ('mozPreservesPitch' in audio) audio.mozPreservesPitch = preserves;
-    }
-
-    const cTime = audioCtx ? audioCtx.currentTime : 0;
-
-    if (dryGainNode && wetGainNode) {
-      const wet = Math.max(0, Math.min(1, Number(dspConfig.reverbWet) || 0));
-      const dry = Math.max(0.65, 1.0 - (wet * 0.45));
-      dryGainNode.gain.setTargetAtTime(dry, cTime, 0.03);
-      wetGainNode.gain.setTargetAtTime(wet, cTime, 0.03);
-    }
-
-    if (bassFilterNode) {
-      const bb = Number(dspConfig.bassBoost) || 0;
-      bassFilterNode.gain.setTargetAtTime(bb, cTime, 0.03);
-    }
-
-    if (trebleFilterNode) {
-      const tr = Number(dspConfig.treble) || 0;
-      trebleFilterNode.gain.setTargetAtTime(tr, cTime, 0.03);
-    }
-
-    updateRemixLabUI();
-  }
-
-  function updateRemixLabUI() {
-    if (sliderRemixSpeed) {
-      sliderRemixSpeed.value = dspConfig.speed;
-      valRemixSpeed.textContent = Number(dspConfig.speed).toFixed(2) + 'x';
-      const minSpd = parseFloat(sliderRemixSpeed.min) || 0.5;
-      const maxSpd = parseFloat(sliderRemixSpeed.max) || 1.75;
-      const pct = Math.max(0, Math.min(100, ((dspConfig.speed - minSpd) / (maxSpd - minSpd)) * 100));
-      if (fillRemixSpeed) fillRemixSpeed.style.width = pct + '%';
-    }
-
-    if (btnPitchVinyl && btnPitchLock) {
-      btnPitchVinyl.classList.toggle('active', !!dspConfig.vinylPitch);
-      btnPitchLock.classList.toggle('active', !dspConfig.vinylPitch);
-    }
-
-    if (sliderRemixReverb) {
-      sliderRemixReverb.value = dspConfig.reverbWet;
-      valRemixReverb.textContent = Math.round(dspConfig.reverbWet * 100) + '%';
-      const minRev = parseFloat(sliderRemixReverb.min) || 0;
-      const maxRev = parseFloat(sliderRemixReverb.max) || 1;
-      const pct = Math.max(0, Math.min(100, ((dspConfig.reverbWet - minRev) / (maxRev - minRev)) * 100));
-      if (fillRemixReverb) fillRemixReverb.style.width = pct + '%';
-    }
-
-    if (sliderRemixDecay) {
-      sliderRemixDecay.value = dspConfig.reverbDecay;
-      valRemixDecay.textContent = Number(dspConfig.reverbDecay).toFixed(1) + 's';
-      const minDec = parseFloat(sliderRemixDecay.min) || 1.0;
-      const maxDec = parseFloat(sliderRemixDecay.max) || 5.0;
-      const pct = Math.max(0, Math.min(100, ((dspConfig.reverbDecay - minDec) / (maxDec - minDec)) * 100));
-      if (fillRemixDecay) fillRemixDecay.style.width = pct + '%';
-    }
-
-    if (sliderRemixBass) {
-      sliderRemixBass.value = dspConfig.bassBoost;
-      valRemixBass.textContent = (dspConfig.bassBoost >= 0 ? '+' : '') + Number(dspConfig.bassBoost).toFixed(1) + ' dB';
-      const minBass = parseFloat(sliderRemixBass.min) || -4;
-      const maxBass = parseFloat(sliderRemixBass.max) || 10;
-      const pct = Math.max(0, Math.min(100, ((dspConfig.bassBoost - minBass) / (maxBass - minBass)) * 100));
-      if (fillRemixBass) fillRemixBass.style.width = pct + '%';
-    }
-
-    if (sliderRemixTreble) {
-      sliderRemixTreble.value = dspConfig.treble;
-      valRemixTreble.textContent = (dspConfig.treble >= 0 ? '+' : '') + Number(dspConfig.treble).toFixed(1) + ' dB';
-      const minTrb = parseFloat(sliderRemixTreble.min) || -6;
-      const maxTrb = parseFloat(sliderRemixTreble.max) || 6;
-      const pct = Math.max(0, Math.min(100, ((dspConfig.treble - minTrb) / (maxTrb - minTrb)) * 100));
-      if (fillRemixTreble) fillRemixTreble.style.width = pct + '%';
-    }
-
-    document.querySelectorAll('.remix-preset-btn').forEach(btn => {
-      btn.classList.toggle('active', btn.dataset.preset === dspConfig.preset);
-    });
-
-    const isModified = Math.abs(dspConfig.speed - 1.0) > 0.01 || dspConfig.reverbWet > 0.01 || Math.abs(dspConfig.bassBoost) > 0.5 || Math.abs(dspConfig.treble) > 0.5;
-    if (btnRemixLab) {
-      btnRemixLab.classList.toggle('active', isModified);
-    }
-    if (remixActiveBadge) {
-      remixActiveBadge.style.display = isModified ? 'block' : 'none';
-      if (dspConfig.preset === 'slowed') remixActiveBadge.textContent = 'SLOW';
-      else if (dspConfig.preset === 'nightcore') remixActiveBadge.textContent = 'SPEED';
-      else if (dspConfig.preset === 'chopped') remixActiveBadge.textContent = 'CHOP';
-      else remixActiveBadge.textContent = 'FX';
-    }
-  }
-
-  function renderVisualizer() {
-    requestAnimationFrame(renderVisualizer);
-    if (!isVisualizerActive || !analyser || !isPlaying) {
-      canvasCtx.clearRect(0, 0, canvas.width, canvas.height);
-      return;
-    }
-
-    analyser.getByteFrequencyData(dataArray);
-    canvasCtx.clearRect(0, 0, canvas.width, canvas.height);
-
-    const playerRight = document.querySelector('.player-right');
-    const targetWidth = playerRight ? Math.max(200, playerRight.offsetLeft - 8) : canvas.width;
-
-    const slotWidth = 18;
-    const count = Math.max(12, Math.floor(targetWidth / slotWidth));
-    const barWidth = targetWidth / count;
-    let x = 0;
-
-    const minBin = 1;
-    // Ограничиваем верхний срез до ~10.5 кГц (56 бин при 256 FFT), где всегда активны тарелки/хэты
-    const maxBin = Math.min(analyser.frequencyBinCount - 1, 56);
-
-    for (let i = 0; i < count; i++) {
-      const norm = i / Math.max(1, count - 1);
-      const binIdx = Math.min(maxBin, Math.floor(Math.pow(norm, 1.45) * (maxBin - minBin)) + minBin);
-
-      const tilt = 1.0 + (norm * 1.35);
-      const rawVal = ((dataArray[binIdx] || 0) / 255) * tilt;
-      // Мягкая компрессионная кривая с запасом по высоте (хэдрум), чтобы палки не липли к потолку на макс. громкости
-      const compressed = Math.pow(Math.min(1.0, rawVal * 0.88), 1.28);
-      const val = Math.max(0.02, Math.min(0.78, compressed));
-
-      const barHeight = val * canvas.height;
-      const by = canvas.height - barHeight;
-      const bw = Math.max(5, barWidth - 3);
-
-      // Cyberpunk dual-tone laser gradient (Cyan #00f0ff -> Neon Magenta #ff0055)
-      const grad = canvasCtx.createLinearGradient(0, canvas.height, 0, by);
-      grad.addColorStop(0, 'rgba(0, 240, 255, 0.04)');
-      grad.addColorStop(0.35, 'rgba(0, 240, 255, 0.45)');
-      grad.addColorStop(0.8, 'rgba(255, 0, 85, 0.75)');
-      grad.addColorStop(1, 'rgba(255, 0, 128, 0.98)');
-
-      canvasCtx.fillStyle = grad;
-      canvasCtx.beginPath();
-      if (canvasCtx.roundRect) {
-        canvasCtx.roundRect(x, by, bw, barHeight, [3, 3, 0, 0]);
-      } else {
-        canvasCtx.rect(x, by, bw, barHeight);
-      }
-      canvasCtx.fill();
-
-      // Cyber apex spark indicator
-      if (val > 0.32) {
-        canvasCtx.fillStyle = val > 0.65 ? '#00f0ff' : 'rgba(255, 255, 255, 0.9)';
-        canvasCtx.shadowColor = '#00f0ff';
-        canvasCtx.shadowBlur = val > 0.65 ? 8 : 3;
-        canvasCtx.fillRect(x, by - 2, bw, 2);
-        canvasCtx.shadowBlur = 0;
-      }
-
-      x += barWidth;
-    }
-  }
-
-  function resizeCanvas() {
-    canvas.width = canvas.parentElement.clientWidth;
-    canvas.height = canvas.parentElement.clientHeight;
-  }
-  window.addEventListener('resize', resizeCanvas);
-  resizeCanvas();
-
-  // Helpers
-  function formatTime(sec) {
-    if (isNaN(sec) || sec === null || sec < 0) return '0:00';
-    const m = Math.floor(sec / 60);
-    const s = Math.floor(sec % 60);
-    return `${m}:${s < 10 ? '0' : ''}${s}`;
-  }
-
-  function formatMs(ms) {
-    return formatTime(Math.floor((ms || 0) / 1000));
-  }
-
-  function formatNumber(num) {
-    if (!num) return '0';
-    if (num >= 1000000) return (num / 1000000).toFixed(1) + 'M';
-    if (num >= 1000) return (num / 1000).toFixed(1) + 'K';
-    return String(num);
-  }
-
-  function showToast(msg) {
-    toast.textContent = msg;
-    toast.classList.add('show');
-    setTimeout(() => toast.classList.remove('show'), 3500);
   }
 
   function updateBadgeCounts() {
@@ -1669,10 +673,10 @@
       if (viewLyrics) viewLyrics.style.display = 'flex';
       const nav = document.querySelector('.nav-item[data-tab="lyrics"]');
       if (nav) nav.classList.add('active');
-      isLyricsOpen = true;
+      lyricsCtrl.setIsOpen(true);
       if (btnLyrics) btnLyrics.classList.add('active');
       if (currentTrack) updatePlayerMeta(currentTrack);
-      loadLyrics();
+      lyricsCtrl.loadLyrics();
       return;
     } else if (viewName === 'history') {
       viewSearch.style.display = 'flex';
@@ -1708,7 +712,7 @@
     }
 
     if (viewName !== 'lyrics') {
-      isLyricsOpen = false;
+      lyricsCtrl.setIsOpen(false);
       const contentArea = document.querySelector('.content-area');
       if (contentArea) contentArea.classList.remove('lyrics-mode-active');
       if (btnLyrics) btnLyrics.classList.remove('active');
@@ -2206,8 +1210,8 @@
         </svg>
       </button>
       <div class="artist-card-avatar-box">
-        ${avatar ? `<img src="${avatar}" alt="${esc(username)}" onerror="this.style.display='none'; this.nextElementSibling.style.display='flex';">` : ''}
-        <div class="avatar-fallback" style="${avatar ? 'display:none;' : 'display:flex;'}">${initial}</div>
+        ${avatar ? `<img src="${avatar}" alt="${esc(username)}">` : ''}
+        <div class="avatar-fallback" style="${avatar ? 'display:none;' : 'display:flex;'}">${esc(initial)}</div>
       </div>
       <div class="artist-card-info">
         <div class="artist-card-name" title="${esc(username)}">
@@ -2219,6 +1223,15 @@
         </div>
       </div>
     `;
+
+    const avatarImg = card.querySelector('.artist-card-avatar-box img');
+    const avatarFallback = card.querySelector('.artist-card-avatar-box .avatar-fallback');
+    if (avatarImg) {
+      avatarImg.addEventListener('error', () => {
+        avatarImg.style.display = 'none';
+        if (avatarFallback) avatarFallback.style.display = 'flex';
+      });
+    }
 
     const favBtn = card.querySelector('.artist-card-fav-btn');
     if (favBtn) {
@@ -2338,8 +1351,9 @@
       }
 
       // Banner
-      if (artist.bannerUrl && safeUrl(artist.bannerUrl)) {
-        artistBanner.style.backgroundImage = `url("${safeUrl(artist.bannerUrl)}")`;
+      const safeBanner = artist.bannerUrl ? safeCssUrl(artist.bannerUrl) : '';
+      if (safeBanner) {
+        artistBanner.style.backgroundImage = `url("${safeBanner}")`;
       } else {
         artistBanner.style.backgroundImage = 'linear-gradient(135deg, #181922 0%, #13141b 100%)';
       }
@@ -2414,7 +1428,7 @@
     playerArtworkWrapper.style.cursor = 'pointer';
     playerArtworkWrapper.title = 'Развернуть обложку и караоке (Now Playing)';
     playerArtworkWrapper.addEventListener('click', () => {
-      toggleLyrics();
+      lyricsCtrl.toggleLyrics();
     });
   }
 
@@ -3297,6 +2311,17 @@
   }
 
   // Playback Engine
+  function resetTrackScrobbleState() {
+    trackStatsRecorded = false;
+    trackActualListenSeconds = 0;
+    lastAudioTimeTick = Date.now();
+    trackLastFmPlaybackStart = Math.floor(Date.now() / 1000);
+    trackLastFmScrobbled = false;
+    if (window.api && window.api.lastFmNowPlaying && currentTrack) {
+      window.api.lastFmNowPlaying(currentTrack).catch(() => {});
+    }
+  }
+
   async function playTrack(track) {
     if (!track) return;
 
@@ -3306,25 +2331,16 @@
       audio.currentTime = 0;
     } catch (e) {}
 
-    initWebAudio();
-    if (audioCtx && audioCtx.state === 'suspended') {
-      audioCtx.resume();
-    }
+    dsp.initWebAudio();
+    dsp.resumeContextIfSuspended();
 
     currentTrack = track;
     updatePlayerMeta(track);
     highlightPlayingRow();
-    trackStatsRecorded = false;
-    trackActualListenSeconds = 0;
-    lastAudioTimeTick = Date.now();
-    trackLastFmPlaybackStart = Math.floor(Date.now() / 1000);
-    trackLastFmScrobbled = false;
-    if (window.api && window.api.lastFmNowPlaying) {
-      window.api.lastFmNowPlaying(track).catch(() => {});
-    }
+    resetTrackScrobbleState();
 
-    if (isLyricsOpen) {
-      loadLyrics();
+    if (lyricsCtrl.getIsOpen()) {
+      lyricsCtrl.loadLyrics();
     }
 
     showToast(`Загрузка потока: ${track.title}...`);
@@ -3434,12 +2450,13 @@
     }
 
     const validArtwork = safeUrl(track.artworkUrl);
+    const validCssArtwork = safeCssUrl(track.artworkUrl);
     if (validArtwork) {
       playerArtwork.src = validArtwork;
       playerArtwork.style.display = 'block';
       playerArtworkFallback.style.display = 'none';
       if (lyricsBackdrop) {
-        lyricsBackdrop.style.backgroundImage = `url("${validArtwork}")`;
+        lyricsBackdrop.style.backgroundImage = validCssArtwork ? `url("${validCssArtwork}")` : 'none';
       }
     } else {
       playerArtwork.style.display = 'none';
@@ -3467,14 +2484,15 @@
 
     const rawStageArt = track.artworkUrl || track.remoteArtworkUrl || '';
     const stageArt = safeUrl(rawStageArt);
+    const stageCssArt = safeCssUrl(rawStageArt);
     if (stageArt) {
       if (focusArtworkImg) {
         focusArtworkImg.src = stageArt;
         focusArtworkImg.style.display = 'block';
       }
       if (focusArtFallback) focusArtFallback.style.display = 'none';
-      if (focusAmbientBackdrop) focusAmbientBackdrop.style.backgroundImage = `url("${stageArt}")`;
-      if (focusArtGlow) focusArtGlow.style.backgroundImage = `url("${stageArt}")`;
+      if (focusAmbientBackdrop) focusAmbientBackdrop.style.backgroundImage = stageCssArt ? `url("${stageCssArt}")` : 'none';
+      if (focusArtGlow) focusArtGlow.style.backgroundImage = stageCssArt ? `url("${stageCssArt}")` : 'none';
     } else {
       if (focusArtworkImg) focusArtworkImg.style.display = 'none';
       if (focusArtFallback) focusArtFallback.style.display = 'flex';
@@ -3596,6 +2614,7 @@
     if (!queue.length) return;
     if (audio.currentTime > 3) {
       audio.currentTime = 0;
+      resetTrackScrobbleState();
       return;
     }
 
@@ -3624,7 +2643,7 @@
     iconPause.style.display = 'block';
     highlightPlayingRow();
     if (focusArtCard) focusArtCard.classList.add('playing');
-    applyDspConfig();
+    dsp.applyDspConfig();
     syncDiscordPresence(true);
   });
 
@@ -3662,7 +2681,7 @@
   }
 
   audio.addEventListener('loadedmetadata', () => {
-    applyDspConfig();
+    dsp.applyDspConfig();
     const dur = getAudioDuration();
     if (dur > 0) {
       totalDurationEl.textContent = formatTime(dur);
@@ -3746,38 +2765,7 @@
     }
 
     // Synced Karaoke Lyrics Auto-Scroll & Highlight
-    if (isLyricsOpen && isSyncedLyrics && parsedLyrics.length > 0) {
-      let targetIdx = -1;
-      for (let i = 0; i < parsedLyrics.length; i++) {
-        if (cur >= parsedLyrics[i].time) {
-          targetIdx = i;
-        } else {
-          break;
-        }
-      }
-
-      if (targetIdx !== currentActiveLyricIndex && targetIdx >= 0) {
-        const prevEl = lyricsContent.querySelector('.lyric-line.active');
-        if (prevEl) prevEl.classList.remove('active');
-
-        const curEl = lyricsContent.children[targetIdx];
-        if (curEl) {
-          curEl.classList.add('active');
-          if (lyricsScrollContainer) {
-            const container = lyricsScrollContainer;
-            let elTop = curEl.offsetTop;
-            let p = curEl.offsetParent;
-            while (p && p !== container) {
-              elTop += p.offsetTop;
-              p = p.offsetParent;
-            }
-            const targetOffset = (elTop + curEl.offsetHeight / 2) - (container.clientHeight / 2);
-            smoothScrollLyricsTo(container, Math.max(0, targetOffset), 380);
-          }
-        }
-        currentActiveLyricIndex = targetIdx;
-      }
-    }
+    lyricsCtrl.syncTime(cur);
   });
 
   audio.addEventListener('ended', () => {
@@ -3799,9 +2787,10 @@
         }
       }
     }
-    if (repeatMode === 'one') {
+    if (repeatMode === 'one' || (queue.length === 1 && repeatMode === 'all')) {
       audio.currentTime = 0;
-      audio.play();
+      resetTrackScrobbleState();
+      audio.play().catch(() => {});
     } else if (isWaveMode || repeatMode === 'all' || isShuffle || queueIndex < queue.length - 1) {
       playNext();
     } else {
@@ -3866,6 +2855,9 @@
     const dur = getAudioDuration();
     if (dur > 0) {
       const target = (seekSlider.value / 100) * dur;
+      if (audio.currentTime >= dur * 0.5 && target < 3) {
+        resetTrackScrobbleState();
+      }
       audio.currentTime = target;
     }
     setTimeout(() => { isSeeking = false; }, 80);
@@ -3882,47 +2874,6 @@
   // ==========================================
   // Cyber Wave Recommendation Engine
   // ==========================================
-  const COMMON_STOP_WORDS = new Set([
-    'feat', 'ft', 'prod', 'by', 'remix', 'edit', 'vip', 'mix', 'bootleg',
-    'official', 'video', 'audio', 'track', 'music', 'slowed', 'reverb',
-    'sped', 'up', 'bass', 'boosted', 'sound', 'records', 'tape', 'leak',
-    'without', 'lyrics', 'ost', 'version', 'free', 'type', 'beat', 'instrumental',
-    'без', 'цензуры', 'ремикс', 'микс', 'слив', 'трек'
-  ]);
-
-  function extractTrackKeywords(track) {
-    if (!track) return new Set();
-    const keywords = new Set();
-    const text = ((track.artist || '') + ' ' + (track.title || '')).toLowerCase();
-    const tokens = text.match(/[\p{L}\p{N}]{2,}/gu) || [];
-    for (const tok of tokens) {
-      if (!COMMON_STOP_WORDS.has(tok) && tok.length >= 2) {
-        keywords.add(tok);
-      }
-    }
-    if (track.title && /[-—]/.test(track.title)) {
-      const prefix = track.title.split(/[-—]/)[0].trim().toLowerCase().replace(/[^\p{L}\p{N}]/gu, '');
-      if (prefix.length >= 2 && !COMMON_STOP_WORDS.has(prefix)) {
-        keywords.add(prefix);
-      }
-    }
-    return keywords;
-  }
-
-  function canonicalArtist(track) {
-    if (!track) return 'unknown';
-    let raw = track.artist || '';
-    let titleArtist = '';
-    if (track.title && /[-—]/.test(track.title)) {
-      const parts = track.title.split(/[-—]/);
-      if (parts[0] && parts[0].trim().length >= 2) {
-        titleArtist = parts[0].trim().toLowerCase();
-      }
-    }
-    const cleanRaw = raw.toLowerCase().replace(/\s*\(.*\)/g, '').replace(/@/g, '').trim();
-    return cleanRaw || titleArtist || 'unknown';
-  }
-
   async function fetchWaveCandidates(seedTrack) {
     if (!seedTrack || !seedTrack.id || seedTrack.source !== 'soundcloud') return [];
     try {
@@ -4144,121 +3095,6 @@
     canvas.style.display = isVisualizerActive ? 'block' : 'none';
   });
 
-  // Audio Lab (Slowed, Speed Up & Reverb FX) Controls
-  btnRemixLab?.addEventListener('click', () => {
-    initWebAudio();
-    updateRemixLabUI();
-    remixLabModal.style.display = 'flex';
-  });
-
-  btnCloseRemixLab?.addEventListener('click', () => {
-    remixLabModal.style.display = 'none';
-  });
-
-  remixLabModal?.addEventListener('click', (e) => {
-    if (e.target === remixLabModal) remixLabModal.style.display = 'none';
-  });
-
-  // Preset buttons
-  document.querySelectorAll('.remix-preset-btn').forEach(btn => {
-    btn.addEventListener('click', () => {
-      const pKey = btn.dataset.preset;
-      const preset = REMIX_PRESETS[pKey];
-      if (!preset) return;
-      Object.assign(dspConfig, preset);
-      updateReverbImpulse(dspConfig.reverbDecay);
-      applyDspConfig();
-      saveDspConfig();
-      showToast(`Audio Lab: пресет ${btn.querySelector('.preset-name')?.textContent || pKey.toUpperCase()}`);
-    });
-  });
-
-  // Speed slider
-  sliderRemixSpeed?.addEventListener('input', (e) => {
-    dspConfig.speed = parseFloat(e.target.value) || 1.0;
-    dspConfig.preset = 'custom';
-    applyDspConfig();
-    saveDspConfig();
-  });
-
-  // Quick markers for speed
-  document.querySelectorAll('.remix-quick-markers span').forEach(el => {
-    el.addEventListener('click', () => {
-      const val = parseFloat(el.dataset.val);
-      if (!isNaN(val)) {
-        dspConfig.speed = val;
-        dspConfig.preset = 'custom';
-        applyDspConfig();
-        saveDspConfig();
-      }
-    });
-  });
-
-  // Pitch mode toggle
-  btnPitchVinyl?.addEventListener('click', () => {
-    dspConfig.vinylPitch = true;
-    dspConfig.preset = 'custom';
-    applyDspConfig();
-    saveDspConfig();
-  });
-
-  btnPitchLock?.addEventListener('click', () => {
-    dspConfig.vinylPitch = false;
-    dspConfig.preset = 'custom';
-    applyDspConfig();
-    saveDspConfig();
-  });
-
-  // Reverb Wet slider
-  sliderRemixReverb?.addEventListener('input', (e) => {
-    dspConfig.reverbWet = parseFloat(e.target.value) || 0;
-    dspConfig.preset = 'custom';
-    applyDspConfig();
-    saveDspConfig();
-  });
-
-  // Reverb Decay slider
-  sliderRemixDecay?.addEventListener('input', (e) => {
-    const decay = parseFloat(e.target.value) || 2.6;
-    dspConfig.reverbDecay = decay;
-    dspConfig.preset = 'custom';
-    valRemixDecay.textContent = decay.toFixed(1) + 's';
-    const minDec = parseFloat(sliderRemixDecay.min) || 1.0;
-    const maxDec = parseFloat(sliderRemixDecay.max) || 5.0;
-    fillRemixDecay.style.width = ((decay - minDec) / (maxDec - minDec) * 100) + '%';
-  });
-
-  sliderRemixDecay?.addEventListener('change', () => {
-    updateReverbImpulse(dspConfig.reverbDecay);
-    applyDspConfig();
-    saveDspConfig();
-  });
-
-  // Bass Boost slider
-  sliderRemixBass?.addEventListener('input', (e) => {
-    dspConfig.bassBoost = parseFloat(e.target.value) || 0;
-    dspConfig.preset = 'custom';
-    applyDspConfig();
-    saveDspConfig();
-  });
-
-  // Treble slider
-  sliderRemixTreble?.addEventListener('input', (e) => {
-    dspConfig.treble = parseFloat(e.target.value) || 0;
-    dspConfig.preset = 'custom';
-    applyDspConfig();
-    saveDspConfig();
-  });
-
-  // Reset button
-  btnResetRemixLab?.addEventListener('click', () => {
-    Object.assign(dspConfig, REMIX_PRESETS.normal);
-    updateReverbImpulse(dspConfig.reverbDecay);
-    applyDspConfig();
-    saveDspConfig();
-    showToast('Audio Lab: настройки сброшены в дефолт');
-  });
-
   // Downloads
   async function triggerDownload(track, rowElement = null, btnElement = null) {
     if (!track) return;
@@ -4380,22 +3216,22 @@
     // Hotkey: Ctrl+Shift+L only in lyrics view and only when lyrics not found (or modal open)
     const isLKey = e.code === 'KeyL' || (e.key && e.key.toLowerCase() === 'l') || (e.key && e.key.toLowerCase() === 'д');
     if (e.ctrlKey && e.shiftKey && isLKey) {
-      if (isLyricsOpen && (isLyricsNotFound || (manualLyricsModal && manualLyricsModal.style.display !== 'none'))) {
+      if (lyricsCtrl.getIsOpen() && (lyricsCtrl.getIsNotFound() || lyricsCtrl.isModalOpen())) {
         e.preventDefault();
         e.stopPropagation();
-        if (manualLyricsModal && manualLyricsModal.style.display !== 'none') {
-          closeManualLyricsModal();
+        if (lyricsCtrl.isModalOpen()) {
+          lyricsCtrl.closeManualLyricsModal();
         } else {
-          openManualLyricsModal();
+          lyricsCtrl.openManualLyricsModal();
         }
         return;
       }
     }
 
-    if (manualLyricsModal && manualLyricsModal.style.display !== 'none') {
+    if (lyricsCtrl.isModalOpen()) {
       if (e.key === 'Escape') {
         e.preventDefault();
-        closeManualLyricsModal();
+        lyricsCtrl.closeManualLyricsModal();
         return;
       }
       return;
@@ -4419,12 +3255,12 @@
       return;
     }
 
-    if (e.key === 'Escape' && isLyricsOpen) {
+    if (e.key === 'Escape' && lyricsCtrl.getIsOpen()) {
       navigateBack();
       return;
     }
-    if (document.activeElement === searchInput || 
-        (lyricsManualInput && document.activeElement === lyricsManualInput) ||
+    if (document.activeElement === searchInput ||
+        lyricsCtrl.isManualInputFocused() ||
         (inputQuickCreatePlaylist && document.activeElement === inputQuickCreatePlaylist) ||
         (inputPlaylistModalName && document.activeElement === inputPlaylistModalName)) return;
 
@@ -4482,9 +3318,6 @@
     }
   }
 
-  // Initial Audio Lab State
-  updateRemixLabUI();
-
   // Check yt-dlp binary availability
   if (window.api && window.api.isYtDlpAvailable) {
     window.api.isYtDlpAvailable().then(avail => {
@@ -4504,3 +3337,4 @@
     window.api.toggleDiscordRpc(isDiscordRpcEnabled).catch(() => {});
   }
 })();
+

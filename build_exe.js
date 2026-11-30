@@ -5,16 +5,15 @@ const ROOT_DIR = __dirname;
 const ELECTRON_DIST = path.join(ROOT_DIR, 'node_modules', 'electron', 'dist');
 const targetFolder = process.argv[2] || (fs.existsSync(path.join(ROOT_DIR, 'build', 'PulsePlayer', 'PulsePlayer.exe')) ? 'PulsePlayer_Standalone' : 'PulsePlayer');
 const OUTPUT_DIR = path.join(ROOT_DIR, 'build', targetFolder);
-const APP_DEST = path.join(OUTPUT_DIR, 'resources', 'app');
+const KEEP_LOCALES = new Set(['en-US.pak', 'ru.pak']);
 
-console.log('[BUILD] Starting packaging for PulsePlayer Windows x64...');
+console.log('[BUILD] Starting ASAR packaging for PulsePlayer Windows x64...');
 
 if (!fs.existsSync(ELECTRON_DIST)) {
   console.error('[BUILD ERROR] Electron dist not found at:', ELECTRON_DIST);
   process.exit(1);
 }
 
-// 1. Clean or create output directory
 if (fs.existsSync(OUTPUT_DIR)) {
   console.log('[BUILD] Cleaning previous build...');
   try {
@@ -25,27 +24,26 @@ if (fs.existsSync(OUTPUT_DIR)) {
 }
 fs.mkdirSync(OUTPUT_DIR, { recursive: true });
 
-// 2. Copy Electron runtime files
-console.log('[BUILD] Copying Electron binaries...');
-function copyRecursive(src, dest) {
+function copyRecursiveFiltered(src, dest, isLocalesDir = false) {
   const stat = fs.statSync(src);
   if (stat.isDirectory()) {
     if (!fs.existsSync(dest)) fs.mkdirSync(dest, { recursive: true });
+    const childIsLocales = path.basename(src).toLowerCase() === 'locales';
     for (const child of fs.readdirSync(src)) {
-      copyRecursive(path.join(src, child), path.join(dest, child));
+      if (childIsLocales && !KEEP_LOCALES.has(child)) continue;
+      copyRecursiveFiltered(path.join(src, child), path.join(dest, child), childIsLocales);
     }
   } else {
+    if (isLocalesDir && !KEEP_LOCALES.has(path.basename(src))) return;
     fs.copyFileSync(src, dest);
   }
 }
 
+console.log('[BUILD] Copying slim Electron runtime...');
 for (const item of fs.readdirSync(ELECTRON_DIST)) {
-  const srcPath = path.join(ELECTRON_DIST, item);
-  const destPath = path.join(OUTPUT_DIR, item);
-  copyRecursive(srcPath, destPath);
+  copyRecursiveFiltered(path.join(ELECTRON_DIST, item), path.join(OUTPUT_DIR, item), item.toLowerCase() === 'locales');
 }
 
-// 3. Rename executable
 const oldExe = path.join(OUTPUT_DIR, 'electron.exe');
 const newExe = path.join(OUTPUT_DIR, 'PulsePlayer.exe');
 if (fs.existsSync(oldExe)) {
@@ -53,42 +51,132 @@ if (fs.existsSync(oldExe)) {
   console.log('[BUILD] Renamed executable -> PulsePlayer.exe');
 }
 
-// 4. Remove default_app.asar
 const defaultAsar = path.join(OUTPUT_DIR, 'resources', 'default_app.asar');
 if (fs.existsSync(defaultAsar)) {
   fs.unlinkSync(defaultAsar);
 }
 
-// 5. Copy app bundle into resources/app
-console.log('[BUILD] Copying application assets into resources/app...');
-fs.mkdirSync(APP_DEST, { recursive: true });
+// Resolve production-only dependencies recursively
+function collectProdPackages(rootDir) {
+  const pkgJson = JSON.parse(fs.readFileSync(path.join(rootDir, 'package.json'), 'utf8'));
+  const nmRoot = path.join(rootDir, 'node_modules');
+  const visited = new Set();
+  const queue = Object.keys(pkgJson.dependencies || {});
 
-const filesToCopy = ['package.json', 'main.js', 'preload.js', 'discordRpc.js', 'lastFm.js', 'favorites_backup.json'];
-for (const file of filesToCopy) {
-  const src = path.join(ROOT_DIR, file);
-  if (fs.existsSync(src)) {
-    fs.copyFileSync(src, path.join(APP_DEST, file));
+  while (queue.length > 0) {
+    const dep = queue.shift();
+    if (!dep || visited.has(dep)) continue;
+    const depDir = path.join(nmRoot, dep);
+    const depPkgPath = path.join(depDir, 'package.json');
+    if (!fs.existsSync(depPkgPath)) continue;
+    visited.add(dep);
+    try {
+      const subPkg = JSON.parse(fs.readFileSync(depPkgPath, 'utf8'));
+      for (const subDep of Object.keys(subPkg.dependencies || {})) {
+        if (!visited.has(subDep)) queue.push(subDep);
+      }
+      for (const optDep of Object.keys(subPkg.optionalDependencies || {})) {
+        if (!visited.has(optDep) && fs.existsSync(path.join(nmRoot, optDep))) {
+          queue.push(optDep);
+        }
+      }
+    } catch (e) {}
+  }
+  return Array.from(visited);
+}
+
+// Build ASAR archive directly without extra dependencies
+function buildAsar(entries, asarOutPath) {
+  const header = { files: {} };
+  const chunks = [];
+  let offset = 0;
+
+  function insertFile(relParts, absPath) {
+    let cur = header;
+    for (let i = 0; i < relParts.length - 1; i++) {
+      const dir = relParts[i];
+      if (!cur.files[dir]) cur.files[dir] = { files: {} };
+      cur = cur.files[dir];
+    }
+    const buf = fs.readFileSync(absPath);
+    const fileName = relParts[relParts.length - 1];
+    cur.files[fileName] = { size: buf.length, offset: String(offset) };
+    chunks.push(buf);
+    offset += buf.length;
+  }
+
+  for (const { relParts, absPath } of entries) {
+    insertFile(relParts, absPath);
+  }
+
+  const jsonBuf = Buffer.from(JSON.stringify(header), 'utf8');
+  const alignedLen = (jsonBuf.length + 3) & ~3;
+  const headerPadded = Buffer.alloc(alignedLen, 0);
+  jsonBuf.copy(headerPadded);
+
+  const prefix = Buffer.alloc(16);
+  prefix.writeUInt32LE(4, 0);
+  prefix.writeUInt32LE(alignedLen + 8, 4);
+  prefix.writeUInt32LE(alignedLen + 4, 8);
+  prefix.writeUInt32LE(jsonBuf.length, 12);
+
+  fs.mkdirSync(path.dirname(asarOutPath), { recursive: true });
+  const fd = fs.openSync(asarOutPath, 'w');
+  try {
+    fs.writeSync(fd, prefix);
+    fs.writeSync(fd, headerPadded);
+    for (const chunk of chunks) {
+      fs.writeSync(fd, chunk);
+    }
+  } finally {
+    fs.closeSync(fd);
   }
 }
 
-// Copy src folder
-copyRecursive(path.join(ROOT_DIR, 'src'), path.join(APP_DEST, 'src'));
-
-// Copy node_modules (excluding electron)
-console.log('[BUILD] Copying runtime node_modules...');
-const srcNodeModules = path.join(ROOT_DIR, 'node_modules');
-const destNodeModules = path.join(APP_DEST, 'node_modules');
-fs.mkdirSync(destNodeModules, { recursive: true });
-
-for (const mod of fs.readdirSync(srcNodeModules)) {
-  if (mod === 'electron' || mod === '.bin' || mod === '.package-lock.json') continue;
-  copyRecursive(path.join(srcNodeModules, mod), path.join(destNodeModules, mod));
+const appEntries = [];
+function collectDirEntries(absDir, relPrefixParts) {
+  for (const entry of fs.readdirSync(absDir)) {
+    const absPath = path.join(absDir, entry);
+    const stat = fs.statSync(absPath);
+    const nextParts = [...relPrefixParts, entry];
+    if (stat.isDirectory()) {
+      collectDirEntries(absPath, nextParts);
+    } else {
+      appEntries.push({ relParts: nextParts, absPath });
+    }
+  }
 }
 
-// 6. Create quick launcher .bat for convenience
+const rootAppFiles = ['package.json', 'main.js', 'preload.js', 'discordRpc.js', 'lastFm.js'];
+for (const f of rootAppFiles) {
+  const absPath = path.join(ROOT_DIR, f);
+  if (fs.existsSync(absPath)) {
+    appEntries.push({ relParts: [f], absPath });
+  }
+}
+collectDirEntries(path.join(ROOT_DIR, 'main'), ['main']);
+collectDirEntries(path.join(ROOT_DIR, 'src'), ['src']);
+
+const prodMods = collectProdPackages(ROOT_DIR);
+console.log(`[BUILD] Packing ${prodMods.length} production packages into app.asar...`);
+for (const mod of prodMods) {
+  const modDir = path.join(ROOT_DIR, 'node_modules', mod);
+  const parts = ['node_modules', ...mod.split('/')];
+  collectDirEntries(modDir, parts);
+}
+
+const asarDest = path.join(OUTPUT_DIR, 'resources', 'app.asar');
+buildAsar(appEntries, asarDest);
+
+const legacyUnpackedApp = path.join(OUTPUT_DIR, 'resources', 'app');
+if (fs.existsSync(legacyUnpackedApp)) {
+  try { fs.rmSync(legacyUnpackedApp, { recursive: true, force: true }); } catch (e) {}
+}
+
 const batContent = `@echo off\r\nstart "" "%~dp0PulsePlayer.exe"\r\nexit\r\n`;
 fs.writeFileSync(path.join(OUTPUT_DIR, 'Запустить PulsePlayer.bat'), batContent, 'utf8');
 
 console.log('[BUILD SUCCESS]');
 console.log('[OUTPUT DIRECTORY]:', OUTPUT_DIR);
+console.log('[ASAR]:', asarDest, `(${(fs.statSync(asarDest).size / (1024 * 1024)).toFixed(2)} MB)`);
 console.log('[EXECUTABLE]:', newExe);

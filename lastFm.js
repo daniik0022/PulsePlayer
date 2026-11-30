@@ -5,12 +5,30 @@ const path = require('path');
 const { app, shell } = require('electron');
 
 try {
-  require('dotenv').config();
+  const dotenv = require('dotenv');
+  const candidateEnvPaths = [
+    path.join(__dirname, '.env'),
+    path.join(path.dirname(process.execPath), '.env')
+  ];
+  try {
+    if (app && typeof app.getPath === 'function') {
+      candidateEnvPaths.push(path.join(app.getPath('userData'), '.env'));
+    }
+  } catch (e) {}
+  for (const envPath of candidateEnvPaths) {
+    if (fs.existsSync(envPath)) {
+      dotenv.config({ path: envPath });
+    }
+  }
 } catch (e) {}
 
-const API_KEY = process.env.LASTFM_API_KEY || '9dd76c110427dd589152389ba8768c8d';
-const SHARED_SECRET = process.env.LASTFM_SHARED_SECRET || 'bbd55aaa7e35834f3fbc3aa29ec9039a';
+const API_KEY = process.env.LASTFM_API_KEY || '';
+const SHARED_SECRET = process.env.LASTFM_SHARED_SECRET || '';
 const API_ROOT = 'https://ws.audioscrobbler.com/2.0/';
+
+function hasLastFmCredentials() {
+  return Boolean(API_KEY && SHARED_SECRET);
+}
 
 function cleanMetadata(str) {
   if (!str) return '';
@@ -34,6 +52,9 @@ function generateApiSig(params, secret) {
 }
 
 function makeApiRequest(params, method = 'POST') {
+  if (!hasLastFmCredentials()) {
+    return Promise.reject(new Error('Last.fm API ключи не заданы в .env'));
+  }
   return new Promise((resolve, reject) => {
     params.api_sig = generateApiSig(params, SHARED_SECRET);
     params.format = 'json';
@@ -101,7 +122,7 @@ class LastFmManager {
     this.sessionFile = path.join(app.getPath('userData'), 'lastfm_session.json');
     this.sessionKey = null;
     this.username = null;
-    this.enabled = true;
+    this.enabled = false;
     this.pendingToken = null;
     this.isAuthenticating = false;
     this.pollTimer = null;
@@ -115,11 +136,12 @@ class LastFmManager {
         const data = JSON.parse(raw);
         this.sessionKey = data.sessionKey || null;
         this.username = data.username || null;
-        this.enabled = typeof data.enabled === 'boolean' ? data.enabled : true;
+        this.enabled = Boolean(this.sessionKey) && (typeof data.enabled === 'boolean' ? data.enabled : true);
       }
     } catch (e) {
       this.sessionKey = null;
       this.username = null;
+      this.enabled = false;
     }
   }
 
@@ -143,7 +165,7 @@ class LastFmManager {
   }
 
   toggle(enabled) {
-    this.enabled = Boolean(enabled);
+    this.enabled = Boolean(enabled) && Boolean(this.sessionKey);
     this.saveSession();
     return this.getStatus();
   }
@@ -201,6 +223,7 @@ class LastFmManager {
   disconnect() {
     this.sessionKey = null;
     this.username = null;
+    this.enabled = false;
     this.pendingToken = null;
     if (this.pollTimer) {
       clearInterval(this.pollTimer);
@@ -251,11 +274,7 @@ class LastFmManager {
   }
 
   async updateNowPlaying(track) {
-    if (!this.enabled || !track) return;
-    if (!this.sessionKey) {
-      this.ensureAuth();
-      return;
-    }
+    if (!this.enabled || !this.sessionKey || !hasLastFmCredentials() || !track) return false;
 
     let artist = track.artist || '';
     let title = track.title || '';
@@ -276,16 +295,16 @@ class LastFmManager {
         artist: artist,
         track: title
       }, 'POST');
+      return true;
     } catch (e) {
       console.warn('[Last.fm NowPlaying Error]:', e.message);
+      return false;
     }
   }
 
   async scrobble(track, timestamp) {
-    if (!this.enabled || !track) return;
-    if (!this.sessionKey) {
-      this.ensureAuth();
-      return;
+    if (!this.enabled || !this.sessionKey || !hasLastFmCredentials() || !track) {
+      return { success: false, skipped: true };
     }
 
     let artist = track.artist || '';
