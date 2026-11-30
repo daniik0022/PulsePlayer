@@ -1,0 +1,45 @@
+name: Build and Release PulsePlayer
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: 'npm'
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Build standalone PulsePlayer executable
+        run: node build_exe.js PulsePlayer
+
+      - name: Compress portable release archive
+        shell: pwsh
+        run: |
+          Compress-Archive -Path build/PulsePlayer -DestinationPath PulsePlayer-Windows-x64.zip
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        if: startsWith(github.ref, 'refs/tags/')
+        with:
+          files: PulsePlayer-Windows-x64.zip
+          name: PulsePlayer ${{ github.ref_name }}
+          draft: false
+          prerelease: false
+          generate_release_notes: true
