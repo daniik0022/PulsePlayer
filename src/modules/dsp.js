@@ -502,7 +502,8 @@
       initWebAudio,
       applyDspConfig,
       updateRemixLabUI,
-      resumeContextIfSuspended
+      resumeContextIfSuspended,
+      getSampleRate: () => audioCtx?.sampleRate || null
     };
   }
 

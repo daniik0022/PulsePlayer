@@ -2424,7 +2424,8 @@
     const isDl = isTrackDownloaded(track) || track._isDownloaded;
 
     if (hudAudioRate) {
-      const rateKHz = audioCtx?.sampleRate ? (audioCtx.sampleRate / 1000).toFixed(1) : '48.0';
+      const sampleRate = dsp.getSampleRate();
+      const rateKHz = sampleRate ? (sampleRate / 1000).toFixed(1) : '48.0';
       const srcTag = (track.source === 'local' || isDl) ? 'LOCAL' : (track.source === 'youtube' ? 'OPUS' : 'AAC');
       hudAudioRate.textContent = `${rateKHz} kHz | ${srcTag}`;
     }
