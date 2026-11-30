@@ -117,9 +117,12 @@ function registerIpcHandlers({ getMainWindow, discordRpc, getLastFm }) {
     return res.filePaths.map(p => parseAudioFile(p, { register: true })).filter(Boolean);
   });
 
-  ipcMain.handle('parse-local-file-paths', async (_, filePaths) => {
+  ipcMain.handle('import-dropped-files', async (event, filePaths) => {
+    const win = getMainWindow();
+    if (!win || event.sender !== win.webContents) return [];
     if (!Array.isArray(filePaths)) return [];
-    return filePaths.slice(0, 500).map(p => parseAudioFile(p, { register: true })).filter(Boolean);
+    const safePaths = filePaths.filter(p => typeof p === 'string' && p.length > 0 && p.length <= 4096).slice(0, 500);
+    return safePaths.map(p => parseAudioFile(p, { register: true })).filter(Boolean);
   });
 
   ipcMain.handle('get-local-tracks-backup', () => readJsonBackup('local_tracks.json', []));

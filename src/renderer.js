@@ -515,33 +515,24 @@
     }
   });
 
-  window.addEventListener('drop', async (e) => {
+  if (window.api && typeof window.api.onLocalFilesDropped === 'function') {
+    window.api.onLocalFilesDropped(({ parsed, error, empty }) => {
+      if (error) {
+        showToast(`Ошибка добавления файлов: ${error}`);
+        return;
+      }
+      if (!empty && parsed && parsed.length > 0) {
+        addImportedTracks(parsed);
+      } else {
+        showToast('Не найдено поддерживаемых аудиофайлов');
+      }
+    });
+  }
+
+  window.addEventListener('drop', (e) => {
     e.preventDefault();
     dragDepth = 0;
     if (dragDropOverlay) dragDropOverlay.style.display = 'none';
-
-    const files = Array.from(e.dataTransfer?.files || []);
-    if (!files.length) return;
-
-    const paths = files.map(f => {
-      if (window.api && typeof window.api.getPathForFile === 'function') {
-        return window.api.getPathForFile(f);
-      }
-      return f.path || '';
-    }).filter(Boolean);
-
-    if (paths.length > 0 && window.api && window.api.parseLocalFilePaths) {
-      try {
-        const parsed = await window.api.parseLocalFilePaths(paths);
-        if (parsed && parsed.length > 0) {
-          addImportedTracks(parsed);
-        } else {
-          showToast('Не найдено поддерживаемых аудиофайлов');
-        }
-      } catch (err) {
-        showToast(`Ошибка добавления файлов: ${err.message}`);
-      }
-    }
   });
 
   // Window Controls
@@ -1409,7 +1400,7 @@
 
     } catch (err) {
       console.error('Failed to open artist:', err);
-      artistTracksList.innerHTML = `<div class="empty-state"><h3>Ошибка загрузки профиля</h3><p>${err.message}</p></div>`;
+      artistTracksList.innerHTML = `<div class="empty-state"><h3>Ошибка загрузки профиля</h3><p>${esc(err?.message || 'Неизвестная ошибка')}</p></div>`;
       showToast('Не удалось загрузить автора');
     }
   }
@@ -1487,7 +1478,7 @@
         searchLoader.style.display = 'none';
         if (searchArtistsGrid) {
           searchArtistsGrid.style.display = 'grid';
-          searchArtistsGrid.innerHTML = `<div class="empty-state" style="grid-column: 1 / -1;"><h3>Ошибка поиска артистов</h3><p>${err.message}</p></div>`;
+          searchArtistsGrid.innerHTML = `<div class="empty-state" style="grid-column: 1 / -1;"><h3>Ошибка поиска артистов</h3><p>${esc(err?.message || 'Неизвестная ошибка')}</p></div>`;
         }
         showToast('Ошибка при поиске артистов');
       }
@@ -1533,7 +1524,7 @@
     } catch (err) {
       searchLoader.style.display = 'none';
       tracksList.style.display = 'flex';
-      tracksList.innerHTML = `<div class="empty-state"><h3>Ошибка поиска</h3><p>${err.message}</p></div>`;
+      tracksList.innerHTML = `<div class="empty-state"><h3>Ошибка поиска</h3><p>${esc(err?.message || 'Неизвестная ошибка')}</p></div>`;
       if (searchMoreContainer) searchMoreContainer.style.display = 'none';
       showToast('Ошибка при поиске');
     }

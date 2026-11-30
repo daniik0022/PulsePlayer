@@ -10,6 +10,7 @@ const {
   getDownloadDir,
   sanitizeFilename
 } = require('./config');
+const { isAllowedAudioPath } = require('./audioFiles');
 
 let cachedClientId = process.env.SOUNDCLOUD_CLIENT_ID || null;
 let lastClientFetchTime = cachedClientId ? Date.now() : 0;
@@ -64,6 +65,7 @@ function fetchUrl(url, headers = {}, redirectsLeft = 5) {
       const req = client.request(options, (res) => {
         if (res.statusCode >= 300 && res.statusCode < 400 && res.headers.location) {
           const nextUrl = new URL(res.headers.location, url).toString();
+          res.resume();
           return resolve(fetchUrl(nextUrl, headers, redirectsLeft - 1));
         }
         let data = '';
@@ -470,16 +472,56 @@ async function resolveYouTubeStream(track) {
   });
 }
 
+function closeStreamAndUnlink(stream, filePath, done) {
+  if (!stream || stream.closed) {
+    fs.unlink(filePath, () => done());
+    return;
+  }
+  let finished = false;
+  let timer = null;
+  const finish = () => {
+    if (finished) return;
+    finished = true;
+    if (timer) clearTimeout(timer);
+    fs.unlink(filePath, () => done());
+  };
+  stream.once('close', finish);
+  try {
+    stream.destroy();
+  } catch (e) {
+    finish();
+    return;
+  }
+  timer = setTimeout(finish, 250);
+  if (typeof timer.unref === 'function') timer.unref();
+}
+
 function downloadHttpFile(initialUrl, destPath, maxRedirects = 5) {
   return new Promise((resolve, reject) => {
+    let settled = false;
+    let activeReq = null;
+    let activeFile = null;
+
+    function fail(err) {
+      if (settled) return;
+      settled = true;
+      if (activeReq && !activeReq.destroyed) {
+        try { activeReq.destroy(); } catch (e) {}
+      }
+      const fileToClose = activeFile;
+      activeFile = null;
+      closeStreamAndUnlink(fileToClose, destPath, () => reject(err));
+    }
+
     function attempt(url, redirectsLeft) {
+      if (settled) return;
       if (redirectsLeft <= 0) {
-        return reject(new Error('Слишком много редиректов при скачивании аудио'));
+        return fail(new Error('Слишком много редиректов при скачивании аудио'));
       }
       try {
         const parsedUrl = new URL(url);
         if (parsedUrl.protocol !== 'https:' && parsedUrl.protocol !== 'http:') {
-          return reject(new Error('Неподдерживаемый протокол'));
+          return fail(new Error('Неподдерживаемый протокол'));
         }
         const client = parsedUrl.protocol === 'https:' ? https : http;
         const options = {
@@ -494,59 +536,72 @@ function downloadHttpFile(initialUrl, destPath, maxRedirects = 5) {
         };
 
         const req = client.request(options, (res) => {
+          if (settled) {
+            res.resume();
+            return;
+          }
           if (res.statusCode >= 300 && res.statusCode < 400 && res.headers.location) {
             const nextUrl = new URL(res.headers.location, url).toString();
+            res.resume();
             return attempt(nextUrl, redirectsLeft - 1);
           }
 
           if (res.statusCode !== 200) {
-            return reject(new Error(`CDN вернул HTTP статус ${res.statusCode}`));
+            res.resume();
+            return fail(new Error(`CDN вернул HTTP статус ${res.statusCode}`));
           }
 
           const ct = (res.headers['content-type'] || '').toLowerCase();
           if (ct.includes('text/html')) {
-            return reject(new Error('CDN отдал HTML-страницу вместо аудиофайла'));
+            res.resume();
+            return fail(new Error('CDN отдал HTML-страницу вместо аудиофайла'));
           }
 
           const file = fs.createWriteStream(destPath);
+          activeFile = file;
           res.pipe(file);
+
+          res.on('error', (err) => {
+            res.unpipe(file);
+            fail(err);
+          });
+
+          res.on('aborted', () => {
+            res.unpipe(file);
+            fail(new Error('Соединение прервано при скачивании аудио'));
+          });
 
           file.on('finish', () => {
             file.close(() => {
+              if (activeFile === file) activeFile = null;
+              if (settled) return;
               try {
                 const stat = fs.statSync(destPath);
                 if (stat.size < 10240) {
-                  fs.unlink(destPath, () => {});
-                  return reject(new Error(`Файл повреждён (размер ${stat.size} байт)`));
+                  return fail(new Error(`Файл повреждён (размер ${stat.size} байт)`));
                 }
+                settled = true;
                 resolve();
               } catch (e) {
-                reject(e);
+                fail(e);
               }
             });
           });
 
           file.on('error', (err) => {
-            fs.unlink(destPath, () => {});
-            reject(err);
+            res.unpipe(file);
+            fail(err);
           });
         });
 
-        req.on('error', (err) => {
-          fs.unlink(destPath, () => {});
-          reject(err);
-        });
-
+        activeReq = req;
+        req.on('error', fail);
         req.setTimeout(30000, () => {
-          req.destroy();
-          fs.unlink(destPath, () => {});
-          reject(new Error('Таймаут скачивания аудиопотока'));
+          fail(new Error('Таймаут скачивания аудиопотока'));
         });
-
         req.end();
       } catch (err) {
-        fs.unlink(destPath, () => {});
-        reject(err);
+        fail(err);
       }
     }
     attempt(initialUrl, maxRedirects);
@@ -624,8 +679,8 @@ async function downloadTrack(track) {
   }
 
   if (track.source === 'local') {
-    if (track.filePath && fs.existsSync(track.filePath)) {
-      return { success: true, path: track.filePath, message: 'Локальный файл уже сохранён на диске' };
+    if (track.filePath && isAllowedAudioPath(track.filePath)) {
+      return { success: true, path: path.resolve(track.filePath), message: 'Локальный файл уже сохранён на диске' };
     }
     return { success: false, message: 'Локальный файл не найден на диске' };
   }

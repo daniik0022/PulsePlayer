@@ -1,5 +1,42 @@
 const { contextBridge, ipcRenderer, webUtils } = require('electron');
 
+const dropListeners = new Set();
+
+window.addEventListener('drop', async (e) => {
+  if (!e.isTrusted) return;
+  const files = Array.from(e.dataTransfer?.files || []);
+  if (!files.length) return;
+
+  const paths = files
+    .map((file) => {
+      try {
+        return typeof webUtils?.getPathForFile === 'function' ? webUtils.getPathForFile(file) : '';
+      } catch (err) {
+        return '';
+      }
+    })
+    .filter(Boolean)
+    .slice(0, 500);
+
+  if (!paths.length) {
+    dropListeners.forEach((cb) => {
+      try { cb({ parsed: [], error: null, empty: true }); } catch (err) {}
+    });
+    return;
+  }
+
+  try {
+    const parsed = await ipcRenderer.invoke('import-dropped-files', paths);
+    dropListeners.forEach((cb) => {
+      try { cb({ parsed: Array.isArray(parsed) ? parsed : [], error: null, empty: false }); } catch (err) {}
+    });
+  } catch (err) {
+    dropListeners.forEach((cb) => {
+      try { cb({ parsed: [], error: err?.message || 'Unknown error', empty: false }); } catch (e2) {}
+    });
+  }
+}, true);
+
 contextBridge.exposeInMainWorld('api', {
   searchTracks: (query, source = 'soundcloud', offset = 0, limit = 25) => ipcRenderer.invoke('search-tracks', { query, source, offset, limit }),
   searchArtists: (query, offset = 0, limit = 25) => ipcRenderer.invoke('search-artists', { query, offset, limit }),
@@ -13,17 +50,13 @@ contextBridge.exposeInMainWorld('api', {
   searchLyricsQuery: (query) => ipcRenderer.invoke('search-lyrics-query', query),
   openDownloadDir: () => ipcRenderer.invoke('open-download-dir'),
   openLocalFiles: () => ipcRenderer.invoke('open-local-files'),
-  parseLocalFilePaths: (paths) => ipcRenderer.invoke('parse-local-file-paths', paths),
+  onLocalFilesDropped: (callback) => {
+    if (typeof callback !== 'function') return () => {};
+    dropListeners.add(callback);
+    return () => dropListeners.delete(callback);
+  },
   getLocalTracksBackup: () => ipcRenderer.invoke('get-local-tracks-backup'),
   saveLocalTracksBackup: (tracks) => ipcRenderer.invoke('save-local-tracks-backup', tracks),
-  getPathForFile: (file) => {
-    try {
-      if (webUtils && typeof webUtils.getPathForFile === 'function') {
-        return webUtils.getPathForFile(file);
-      }
-    } catch (e) {}
-    return file?.path || '';
-  },
   updateDiscordRpc: (data) => ipcRenderer.invoke('update-discord-rpc', data),
   clearDiscordRpc: () => ipcRenderer.invoke('clear-discord-rpc'),
   toggleDiscordRpc: (enable) => ipcRenderer.invoke('toggle-discord-rpc', enable),
