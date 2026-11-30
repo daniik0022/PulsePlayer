@@ -5,7 +5,8 @@
   "main": "main.js",
   "scripts": {
     "start": "electron .",
-    "build": "node build_exe.js"
+    "build": "node build_exe.js",
+    "setup-build": "npm install && node build_exe.js"
   },
   "keywords": [
     "soundcloud",
