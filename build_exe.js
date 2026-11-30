@@ -10,6 +10,18 @@ const KEEP_LOCALES = new Set(['en-US.pak', 'ru.pak']);
 console.log('[BUILD] Starting ASAR packaging for PulsePlayer Windows x64...');
 
 if (!fs.existsSync(ELECTRON_DIST)) {
+  console.log('[BUILD] Electron dist not found, attempting to trigger download...');
+  try {
+    const installScript = path.join(ROOT_DIR, 'node_modules', 'electron', 'install.js');
+    if (fs.existsSync(installScript)) {
+      require('child_process').execSync(`"${process.execPath}" "${installScript}"`, { stdio: 'inherit' });
+    }
+  } catch (err) {
+    console.warn('[BUILD] Electron install script error:', err.message);
+  }
+}
+
+if (!fs.existsSync(ELECTRON_DIST)) {
   console.error('[BUILD ERROR] Electron dist not found at:', ELECTRON_DIST);
   process.exit(1);
 }
@@ -135,15 +147,24 @@ function buildAsar(entries, asarOutPath) {
 
 const appEntries = [];
 function collectDirEntries(absDir, relPrefixParts) {
-  for (const entry of fs.readdirSync(absDir)) {
+  if (!fs.existsSync(absDir)) return;
+  let entries = [];
+  try {
+    entries = fs.readdirSync(absDir);
+  } catch (e) {
+    return;
+  }
+  for (const entry of entries) {
     const absPath = path.join(absDir, entry);
-    const stat = fs.statSync(absPath);
-    const nextParts = [...relPrefixParts, entry];
-    if (stat.isDirectory()) {
-      collectDirEntries(absPath, nextParts);
-    } else {
-      appEntries.push({ relParts: nextParts, absPath });
-    }
+    try {
+      const stat = fs.statSync(absPath);
+      const nextParts = [...relPrefixParts, entry];
+      if (stat.isDirectory()) {
+        collectDirEntries(absPath, nextParts);
+      } else {
+        appEntries.push({ relParts: nextParts, absPath });
+      }
+    } catch (e) {}
   }
 }
 
@@ -161,6 +182,7 @@ const prodMods = collectProdPackages(ROOT_DIR);
 console.log(`[BUILD] Packing ${prodMods.length} production packages into app.asar...`);
 for (const mod of prodMods) {
   const modDir = path.join(ROOT_DIR, 'node_modules', mod);
+  if (!fs.existsSync(modDir)) continue;
   const parts = ['node_modules', ...mod.split('/')];
   collectDirEntries(modDir, parts);
 }
